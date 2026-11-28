@@ -151,6 +151,12 @@ export function ProductGrid({
   const quickPickItems = items.filter((i) => i.quantity > 0 || allowNegativeInventory).slice(0, 8);
 
   const handleQuickAdd = (product: InventoryItem) => {
+    setItems((prev) => {
+      if (!prev.some((p) => p.id === product.id)) {
+        return [product, ...prev];
+      }
+      return prev;
+    });
     addItem({
       id: product.id,
       name: product.name,

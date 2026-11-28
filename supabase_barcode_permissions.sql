@@ -88,7 +88,7 @@ SET search_path = public
 AS $$
 BEGIN
   UPDATE inventory
-  SET quantity = quantity - amount
+  SET quantity = COALESCE(quantity, 0) - amount
   WHERE id = row_id;
 END;
 $$;

@@ -128,14 +128,17 @@ export async function createProduct(formData: FormData) {
   const quantity = parseInt(formData.get("quantity") as string);
   const description = (formData.get("description") as string || "").trim();
 
+  const safePrice = Number.isFinite(price) && price >= 0 ? price : 0;
+  const safeQuantity = Number.isFinite(quantity) ? quantity : 0;
+
   // If SKU is empty, auto-generate a clean internal code or use barcode
   const finalSku = sku || (barcode ? `SKU-${barcode.slice(-6)}` : `SKU-${Date.now().toString().slice(-6)}`);
 
   const insertPayload: Record<string, any> = {
     name,
     sku: finalSku,
-    price,
-    quantity,
+    price: safePrice,
+    quantity: safeQuantity,
     description,
   };
   if (barcode) {
@@ -176,11 +179,14 @@ export async function updateProduct(formData: FormData) {
   const quantity = parseInt(formData.get("quantity") as string);
   const description = formData.get("description") as string;
 
+  const safePrice = Number.isFinite(price) && price >= 0 ? price : 0;
+  const safeQuantity = Number.isFinite(quantity) ? quantity : 0;
+
   const updatePayload: Record<string, any> = {
     name,
     sku,
-    price,
-    quantity,
+    price: safePrice,
+    quantity: safeQuantity,
     description,
   };
   if (barcode !== undefined) {
@@ -426,7 +432,8 @@ export async function recordSale(
   if (inventoryError) {
      const { data: item } = await supabase.from("inventory").select("quantity").eq("id", productId).single();
      if (item) {
-         const { error: updateErr } = await supabase.from("inventory").update({ quantity: item.quantity - quantity }).eq("id", productId);
+         const currentQty = Number.isFinite(item.quantity) ? item.quantity : 0;
+         const { error: updateErr } = await supabase.from("inventory").update({ quantity: currentQty - quantity }).eq("id", productId);
          if (updateErr) {
            console.error("Error decrementing inventory:", updateErr);
          }
@@ -914,7 +921,8 @@ export async function recordMultipleSale(data: {
     if (inventoryError) {
        const { data: invItem } = await supabase.from("inventory").select("quantity").eq("id", item.productId).single();
        if (invItem) {
-           const { error: updateErr } = await supabase.from("inventory").update({ quantity: invItem.quantity - item.quantity }).eq("id", item.productId);
+           const currentQty = Number.isFinite(invItem.quantity) ? invItem.quantity : 0;
+           const { error: updateErr } = await supabase.from("inventory").update({ quantity: currentQty - item.quantity }).eq("id", item.productId);
            if (updateErr) {
              console.error(`Error decrementing inventory for ${item.productName}:`, updateErr);
            }

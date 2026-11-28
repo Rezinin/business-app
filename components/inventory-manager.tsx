@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { createProduct, updateProduct, restockProduct, deleteProduct, updateInventoryPolicy } from "@/app/actions"
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +25,7 @@ type InventoryStats = {
 };
 
 export function InventoryManager({ inventory, stats, canAdd = true, canDelete = true }: { inventory: any[]; stats?: InventoryStats; canAdd?: boolean; canDelete?: boolean }) {
+  const router = useRouter();
   const [isEditing, setIsEditing] = useState<string | null>(null);
   const [isAdding, setIsAdding] = useState(false);
   const [addMode, setAddMode] = useState<"new" | "restock">("new");
@@ -239,6 +241,7 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                            setNewSku("");
                            setNewBarcode("");
                            setIsAdding(false);
+                           router.refresh();
                          }
                       } catch (err: any) {
                         setError(err.message || "Failed to create product");
@@ -307,6 +310,7 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                               <form
                                 action={async (formData) => {
                                   await restockProduct(formData);
+                                  router.refresh();
                                   setRestockSearchTerm("");
                                   setSelectedProduct(null);
                                   setSelectedProductId("");
@@ -461,6 +465,7 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                         setIsEditing(null);
                         setEditSku("");
                         setEditBarcode("");
+                        router.refresh();
                       }
                     } catch (err: any) {
                       setError(err.message || "Failed to update product");
@@ -573,6 +578,7 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                             onClick={async () => {
                               if (confirm("Are you sure?")) {
                                 await deleteProduct(item.id);
+                                router.refresh();
                               }
                             }}
                           >
