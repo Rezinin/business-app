@@ -21,9 +21,10 @@ import { Input } from "@/components/ui/input";
 import { SaleActions } from "@/components/sale-actions";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Printer, Loader2 } from "lucide-react";
+import { Printer, Loader2, WifiOff, RefreshCw } from "lucide-react";
 import { POSReceipt } from "./pos-receipt";
 import { type ReceiptDataPayload, BUSINESS_CONFIG } from "@/lib/receipt-utils";
+import { getOfflineSales, syncAllOfflineSales, subscribeToOfflineQueue, type OfflineSale } from "@/lib/offline-sync";
 
 interface DailySalesProps {
   userId?: string; // If provided, filter by this user
@@ -92,6 +93,8 @@ export function DailySales({ userId, canManageSales = false }: DailySalesProps) 
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptDataPayload | null>(null);
   const [receiptDialogOpen, setReceiptDialogOpen] = useState(false);
   const [loadingReceiptId, setLoadingReceiptId] = useState<string | null>(null);
+  const [offlineQueue, setOfflineQueue] = useState<OfflineSale[]>([]);
+  const [isSyncingOffline, setIsSyncingOffline] = useState(false);
 
   const supabase = createClient();
 
@@ -159,6 +162,13 @@ export function DailySales({ userId, canManageSales = false }: DailySalesProps) 
         setCurrentUserId(user?.id || null);
     };
     fetchUser();
+
+    // Subscribe to offline sales queue
+    setOfflineQueue(getOfflineSales());
+    const unsub = subscribeToOfflineQueue((q) => {
+      setOfflineQueue(q);
+    });
+    return () => unsub();
   }, []);
 
   useEffect(() => {
@@ -374,6 +384,29 @@ export function DailySales({ userId, canManageSales = false }: DailySalesProps) 
     }
   });
 
+  // Add pending offline sales created today so they NEVER disappear from the ledger!
+  const todayDateStr = new Date().toISOString().split('T')[0];
+  if (selectedDate === todayDateStr) {
+    offlineQueue.forEach((off) => {
+      off.items.forEach((item, itemIdx) => {
+        const itemTotal = item.price * item.quantity;
+        unifiedRows.push({
+          id: `${off.id}_${itemIdx}`,
+          key: `offline_${off.id}_${itemIdx}`,
+          time: off.timestamp,
+          type: 'sale',
+          productName: `⚡ [Offline Pending] ${item.productName}`,
+          quantity: item.quantity,
+          totalPrice: itemTotal,
+          amountPaidToday: off.status === 'paid' ? itemTotal : 0,
+          amountPaidTotal: off.status === 'paid' ? itemTotal : 0,
+          salespersonId: currentUserId || 'local',
+          customerName: off.customerName || 'Walk-in',
+        });
+      });
+    });
+  }
+
   // Sort unifiedRows chronologically (newest first)
   unifiedRows.sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
 
@@ -420,6 +453,42 @@ export function DailySales({ userId, canManageSales = false }: DailySalesProps) 
         <p className="text-sm text-gray-700 dark:text-gray-300">
             Showing all activity for {new Date(selectedDate).toLocaleDateString()}.
         </p>
+
+        {/* Offline Queue Sync Reminder Banner (if any entries pending locally) */}
+        {offlineQueue.length > 0 && selectedDate === todayDateStr && (
+          <div className="mt-3 p-3 bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-300 dark:border-amber-700 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-800 dark:text-amber-200 flex items-center justify-center shrink-0">
+                <WifiOff className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs sm:text-sm font-bold text-amber-900 dark:text-amber-100">
+                  {offlineQueue.length} sale(s) saved locally on this device
+                </p>
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  Recorded while offline. They are listed below and can be synced to cloud anytime.
+                </p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              disabled={isSyncingOffline}
+              onClick={async () => {
+                setIsSyncingOffline(true);
+                try {
+                  await syncAllOfflineSales();
+                  setOfflineQueue(getOfflineSales());
+                } finally {
+                  setIsSyncingOffline(false);
+                }
+              }}
+              className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shrink-0 shadow"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isSyncingOffline ? "animate-spin" : ""}`} />
+              {isSyncingOffline ? "Syncing..." : "Sync to Cloud Now"}
+            </Button>
+          </div>
+        )}
 
         {/* Transparent Overview Cards - Total Cash Collected & Debt Breakdown */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-4">

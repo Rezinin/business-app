@@ -123,63 +123,8 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
     }
   }, [customers, selectedCustomerId]);
 
-  const handleCheckout = async () => {
-    setLoading(true);
-    try {
-      const receiptNumber = `PREVIEW-${Date.now()}`;
-      let finalSalespersonName = salespersonName;
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user?.id) {
-          const { data: profile } = await supabase
-            .from("profiles")
-            .select("full_name")
-            .eq("id", user.id)
-            .single();
-          if (profile?.full_name) finalSalespersonName = profile.full_name;
-          else if (user.email) finalSalespersonName = user.email.split("@")[0];
-        }
-      } catch {
-        // keep existing salespersonName
-      }
-
-      const receiptInfo = {
-        receipt_number: receiptNumber,
-        business_name: BUSINESS_CONFIG.name,
-        business_address: BUSINESS_CONFIG.address,
-        business_phone: BUSINESS_CONFIG.phone,
-        date: new Date().toLocaleDateString(),
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        items: items.map(item => ({
-          name: item.name,
-          quantity: item.quantity,
-          unit_price: item.price,
-          total_price: item.price * item.quantity,
-        })),
-        subtotal: total,
-        tax: 0,
-        total: total,
-        payment_method: paymentMethod === "Other" ? (otherPaymentLabel || "Other") : paymentMethod,
-        amount_paid: parsedAmountPaid,
-        change: derivedStatus === "paid" ? change : undefined,
-        customer_name: customerName || undefined,
-        customer_phone: customerPhone || undefined,
-        salesperson_name: finalSalespersonName || "Unknown",
-        status: derivedStatus,
-      };
-      
-      setReceiptData(receiptInfo);
-      setPreviewMode(true);
-    } catch (error) {
-      console.error("Preview error:", error);
-      alert("Error generating receipt preview. Please try again.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleConfirmSale = async () => {
-    if (submittingRef.current) return;
+  const handleDirectCharge = async () => {
+    if (submittingRef.current || items.length === 0) return;
     submittingRef.current = true;
     setLoading(true);
 
@@ -189,7 +134,7 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
       quantity: item.quantity,
       price: item.price,
     }));
-    const resolvedCustomer = customerName || "Walk-in Customer";
+    const resolvedCustomer = customerName.trim() || "Walk-in Customer";
     const resolvedMethod = paymentMethod === "Other" ? (otherPaymentLabel || "Other") : paymentMethod;
 
     // Fast-path: If the device is detected offline, save to local queue immediately
@@ -222,11 +167,38 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
         paymentMethod: resolvedMethod,
       });
 
-      if (response.receipt?.receipt_data) {
+      if (response?.receipt?.receipt_data) {
         setReceiptData(response.receipt.receipt_data);
-        setSaleConfirmed(true);
-        router.refresh();
+      } else {
+        // Fallback receipt structure if response.receipt is empty
+        const fallbackReceipt: ReceiptDataPayload = {
+          receipt_number: `REC-${Date.now().toString().slice(-8)}`,
+          business_name: BUSINESS_CONFIG.name,
+          business_address: BUSINESS_CONFIG.address,
+          business_phone: BUSINESS_CONFIG.phone,
+          date: new Date().toLocaleDateString(),
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          items: items.map(item => ({
+            name: item.name,
+            quantity: item.quantity,
+            unit_price: item.price,
+            total_price: item.price * item.quantity,
+          })),
+          subtotal: total,
+          tax: 0,
+          total: total,
+          payment_method: resolvedMethod,
+          amount_paid: parsedAmountPaid,
+          change: derivedStatus === "paid" ? change : undefined,
+          customer_name: resolvedCustomer,
+          customer_phone: customerPhone || undefined,
+          salesperson_name: salespersonName || "Cashier",
+          status: derivedStatus,
+        };
+        setReceiptData(fallbackReceipt);
       }
+      setSaleConfirmed(true);
+      router.refresh();
     } catch (error: unknown) {
       console.warn("Server confirmation failed; saving to offline queue:", error);
       // Auto-fallback: If network drops mid-flight, do NOT lose the sale! Save locally.
@@ -248,71 +220,35 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
     }
   };
 
-  // Show receipt preview or final confirmation
-  if (receiptData && previewMode) {
-    if (saleConfirmed) {
-      const isOfflineReceipt = receiptData.receipt_number?.startsWith("OFFLINE-");
-      return (
-        <div className="space-y-4">
-          {isOfflineReceipt ? (
-            <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-lg p-3 text-amber-900 dark:text-amber-200 text-sm font-medium">
-              ⚡ <strong>Saved Locally in Offline Mode</strong>
-              <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">
-                Receipt is ready for your customer. The sale will auto-sync to the cloud once network connectivity is restored.
-              </p>
-            </div>
-          ) : (
-            <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-3 text-green-800 dark:text-green-200 text-sm font-medium">
-              ✓ Sale successfully recorded
-            </div>
-          )}
-          <POSReceipt receipt={receiptData} compact={false} />
-          <Button
-            onClick={() => {
-              clearCart();
-              onClose();
-            }}
-            className="w-full bg-lime-600 hover:bg-lime-700 font-semibold"
-          >
-            Close & Start New Order
-          </Button>
-        </div>
-      );
-    } else {
-      return (
-        <div className="space-y-4">
-          <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-3 text-blue-800 dark:text-blue-200 text-sm">
-            ℹ️ <strong>Order Draft Preview:</strong> Review line items, customer details, and totals. Click <strong>&quot;Confirm &amp; Record Sale&quot;</strong> below to commit the transaction and print the official receipt.
+  // Show final confirmation & receipt print screen
+  if (saleConfirmed && receiptData) {
+    const isOfflineReceipt = receiptData.receipt_number?.startsWith("OFFLINE-");
+    return (
+      <div className="space-y-4">
+        {isOfflineReceipt ? (
+          <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-lg p-3 text-amber-900 dark:text-amber-200 text-sm font-medium">
+            ⚡ <strong>Saved Locally in Offline Queue</strong>
+            <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">
+              Receipt printed. Transaction will auto-sync to the cloud once network connectivity is restored.
+            </p>
           </div>
-          <POSReceipt receipt={receiptData} compact={true} />
-          <div className="flex gap-2">
-            <Button
-              onClick={() => {
-                setPreviewMode(false);
-                setReceiptData(null);
-              }}
-              variant="outline"
-              className="flex-1"
-              disabled={loading}
-            >
-              Back & Edit
-            </Button>
-            <Button
-              onClick={handleConfirmSale}
-              disabled={loading}
-              className="flex-1 bg-lime-600 hover:bg-lime-700 text-white font-semibold"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Confirming...
-                </>
-              ) : "Confirm & Record Sale"}
-            </Button>
+        ) : (
+          <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-3 text-green-800 dark:text-green-200 text-sm font-medium">
+            ✓ Sale successfully recorded
           </div>
-        </div>
-      );
-    }
+        )}
+        <POSReceipt receipt={receiptData} compact={false} />
+        <Button
+          onClick={() => {
+            clearCart();
+            onClose();
+          }}
+          className="w-full bg-lime-600 hover:bg-lime-700 font-semibold text-white py-2.5 rounded-xl shadow-md"
+        >
+          Close & Start New Order
+        </Button>
+      </div>
+    );
   }
 
   return (
@@ -457,18 +393,20 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
         )}
       </div>
 
-      {/* Checkout Button */}
+      {/* Checkout Button - Direct 1-Click Charge */}
       <Button
-        onClick={handleCheckout}
+        onClick={handleDirectCharge}
         disabled={loading || items.length === 0}
-        className="w-full bg-lime-600 hover:bg-lime-700 text-white"
+        className="w-full bg-gradient-to-r from-lime-600 to-emerald-600 hover:from-lime-700 hover:to-emerald-700 text-white font-bold py-3 text-base rounded-xl shadow-md transition-all active:scale-[0.99]"
       >
         {loading ? (
           <>
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            Generating Preview...
+            <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+            Processing & Recording Sale...
           </>
-        ) : "Preview Order"}
+        ) : (
+          `Complete & Record Sale (₵${total.toFixed(2)})`
+        )}
       </Button>
     </div>
   );
