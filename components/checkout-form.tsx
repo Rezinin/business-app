@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { recordMultipleSale } from "@/app/actions";
 import { POSReceipt } from "./pos-receipt";
 import { ReceiptDataPayload, BUSINESS_CONFIG } from "@/lib/receipt-utils";
-import { isDeviceOnline, saveOfflineSale } from "@/lib/offline-sync";
+import { isDeviceOnline, saveOfflineSale, syncAllOfflineSales } from "@/lib/offline-sync";
 import { createClient } from "@/lib/supabase/client";
 import { Loader2 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -137,25 +137,8 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
     const resolvedCustomer = customerName.trim() || "Walk-in Customer";
     const resolvedMethod = paymentMethod === "Other" ? (otherPaymentLabel || "Other") : paymentMethod;
 
-    // Fast-path: If the device is detected offline, save to local queue immediately
-    if (!isDeviceOnline()) {
-      const offlineResult = saveOfflineSale({
-        items: saleItems,
-        customerId: selectedCustomerId || undefined,
-        customerName: resolvedCustomer,
-        customerPhone,
-        status: derivedStatus,
-        amountPaid: parsedAmountPaid,
-        paymentMethod: resolvedMethod,
-      });
-
-      setReceiptData(offlineResult.receipt);
-      setSaleConfirmed(true);
-      setLoading(false);
-      submittingRef.current = false;
-      return;
-    }
-
+    // DIRECT COMMIT: Always send directly to server action!
+    // Do NOT short-circuit on navigator.onLine because browser flags frequently report false negatives
     try {
       const response = await recordMultipleSale({
         items: saleItems,
@@ -200,8 +183,8 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
       setSaleConfirmed(true);
       router.refresh();
     } catch (error: unknown) {
-      console.warn("Server confirmation failed; saving to offline queue:", error);
-      // Auto-fallback: If network drops mid-flight, do NOT lose the sale! Save locally.
+      console.warn("Direct server recording failed; fallback to local safety queue:", error);
+      // Fallback: If network genuinely dropped mid-flight, save locally so cashier doesn't lose receipt
       const offlineResult = saveOfflineSale({
         items: saleItems,
         customerId: selectedCustomerId || undefined,
@@ -214,6 +197,11 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
 
       setReceiptData(offlineResult.receipt);
       setSaleConfirmed(true);
+      
+      // Auto-trigger background sync attempt immediately
+      setTimeout(() => {
+        syncAllOfflineSales().catch(console.error);
+      }, 1000);
     } finally {
       setLoading(false);
       submittingRef.current = false;

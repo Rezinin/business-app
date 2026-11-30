@@ -26,24 +26,36 @@ export function OfflineBanner() {
 
   useEffect(() => {
     setOnline(isDeviceOnline());
-    setQueue(getOfflineSales());
+    const initialQueue = getOfflineSales();
+    setQueue(initialQueue);
+
+    // AGGRESSIVE AUTO-SYNC: Whenever component mounts or page loads, if there are pending offline sales, sync them immediately!
+    const triggerAutoSync = async () => {
+      const q = getOfflineSales();
+      if (q.length > 0) {
+        setIsSyncing(true);
+        try {
+          const res = await syncAllOfflineSales();
+          if (res.successCount > 0) {
+            setSyncStatus(`Auto-synced ${res.successCount} sale(s)!`);
+            setTimeout(() => setSyncStatus(null), 3000);
+          }
+        } finally {
+          setIsSyncing(false);
+        }
+      }
+    };
+
+    triggerAutoSync();
+
+    // Auto-sync interval every 15 seconds so cashier never has to press any sync button manually
+    const syncInterval = setInterval(() => {
+      triggerAutoSync();
+    }, 15000);
 
     const handleOnline = async () => {
       setOnline(true);
-      // Auto-sync when coming back online
-      const currentQueue = getOfflineSales();
-      if (currentQueue.length > 0) {
-        setIsSyncing(true);
-        setSyncStatus("Connection restored. Syncing offline sales...");
-        const result = await syncAllOfflineSales();
-        setIsSyncing(false);
-        if (result.failedCount === 0) {
-          setSyncStatus(`Successfully synced ${result.successCount} sale(s)!`);
-          setTimeout(() => setSyncStatus(null), 4000);
-        } else {
-          setSyncStatus(`Synced ${result.successCount}, failed ${result.failedCount}. Click to retry.`);
-        }
-      }
+      triggerAutoSync();
     };
 
     const handleOffline = () => {
@@ -56,9 +68,13 @@ export function OfflineBanner() {
 
     const unsubscribe = subscribeToOfflineQueue((updatedQueue) => {
       setQueue(updatedQueue);
+      if (updatedQueue.length > 0) {
+        triggerAutoSync();
+      }
     });
 
     return () => {
+      clearInterval(syncInterval);
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       unsubscribe();
