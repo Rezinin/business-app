@@ -29,7 +29,6 @@ export function OfflineBanner() {
     const initialQueue = getOfflineSales();
     setQueue(initialQueue);
 
-    // AGGRESSIVE AUTO-SYNC: Whenever component mounts or page loads, if there are pending offline sales, sync them immediately!
     const triggerAutoSync = async () => {
       const q = getOfflineSales();
       if (q.length > 0) {
@@ -68,9 +67,6 @@ export function OfflineBanner() {
 
     const unsubscribe = subscribeToOfflineQueue((updatedQueue) => {
       setQueue(updatedQueue);
-      if (updatedQueue.length > 0) {
-        triggerAutoSync();
-      }
     });
 
     return () => {
@@ -86,7 +82,7 @@ export function OfflineBanner() {
     setIsSyncing(true);
     setSyncStatus("Syncing offline sales to server...");
     try {
-      const res = await syncAllOfflineSales();
+      const res = await syncAllOfflineSales({ force: true });
       if (res.failedCount === 0) {
         setSyncStatus(`Synced all ${res.successCount} offline sales!`);
         setTimeout(() => setSyncStatus(null), 4000);

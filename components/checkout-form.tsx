@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { recordMultipleSale } from "@/app/actions";
 import { POSReceipt } from "./pos-receipt";
 import { ReceiptDataPayload, BUSINESS_CONFIG } from "@/lib/receipt-utils";
-import { isDeviceOnline, saveOfflineSale, syncAllOfflineSales } from "@/lib/offline-sync";
+import { saveOfflineSale, syncAllOfflineSales } from "@/lib/offline-sync";
 import { createClient } from "@/lib/supabase/client";
 import { Loader2 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -43,6 +43,9 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
   const supabase = createClient();
   const submittingRef = useRef(false);
   const saleConfirmedRef = useRef(false);
+  const clientRequestIdRef = useRef<string>(
+    `REQ-${Date.now()}-${Math.random().toString(36).slice(2, 10).toUpperCase()}`
+  );
 
   useEffect(() => {
     saleConfirmedRef.current = saleConfirmed;
@@ -137,6 +140,7 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
     const resolvedCustomer = customerName.trim() || "Walk-in Customer";
     const resolvedMethod = paymentMethod === "Other" ? (otherPaymentLabel || "Other") : paymentMethod;
 
+    let confirmed = false;
     // DIRECT COMMIT: Always send directly to server action!
     // Do NOT short-circuit on navigator.onLine because browser flags frequently report false negatives
     try {
@@ -148,6 +152,7 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
         status: derivedStatus,
         amountPaid: parsedAmountPaid,
         paymentMethod: resolvedMethod,
+        clientRequestId: clientRequestIdRef.current,
       });
 
       if (response?.receipt?.receipt_data) {
@@ -180,6 +185,7 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
         };
         setReceiptData(fallbackReceipt);
       }
+      confirmed = true;
       setSaleConfirmed(true);
       router.refresh();
     } catch (error: unknown) {
@@ -193,18 +199,23 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
         status: derivedStatus,
         amountPaid: parsedAmountPaid,
         paymentMethod: resolvedMethod,
+        clientRequestId: clientRequestIdRef.current,
       });
 
       setReceiptData(offlineResult.receipt);
+      confirmed = true;
       setSaleConfirmed(true);
       
-      // Auto-trigger background sync attempt immediately
+      // Auto-trigger background sync attempt after short delay
       setTimeout(() => {
         syncAllOfflineSales().catch(console.error);
-      }, 1000);
+      }, 3000);
     } finally {
       setLoading(false);
-      submittingRef.current = false;
+      // Keep submittingRef locked once a sale is confirmed (online or queued) so rapid taps never re-fire
+      if (!confirmed) {
+        submittingRef.current = false;
+      }
     }
   };
 
@@ -383,8 +394,9 @@ export function CheckoutForm({ onClose }: CheckoutFormProps) {
 
       {/* Checkout Button - Direct 1-Click Charge */}
       <Button
+        type="button"
         onClick={handleDirectCharge}
-        disabled={loading || items.length === 0}
+        disabled={loading || saleConfirmed || items.length === 0}
         className="w-full bg-gradient-to-r from-lime-600 to-emerald-600 hover:from-lime-700 hover:to-emerald-700 text-white font-bold py-3 text-base rounded-xl shadow-md transition-all active:scale-[0.99]"
       >
         {loading ? (

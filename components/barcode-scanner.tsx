@@ -535,6 +535,8 @@ export function LinkBarcodeDialog<T extends ScannedProduct = ScannedProduct>({
   const [newPrice, setNewPrice] = useState("");
   const [newQuantity, setNewQuantity] = useState("10");
   const [creating, setCreating] = useState(false);
+  const linkingRef = useRef(false);
+  const creatingRef = useRef(false);
 
   // Keep mode in sync if permissions change
   useEffect(() => {
@@ -552,6 +554,8 @@ export function LinkBarcodeDialog<T extends ScannedProduct = ScannedProduct>({
   );
 
   const handleLinkProduct = async (product: T) => {
+    if (linkingRef.current) return;
+    linkingRef.current = true;
     setLinking(true);
     setError(null);
     try {
@@ -567,11 +571,13 @@ export function LinkBarcodeDialog<T extends ScannedProduct = ScannedProduct>({
       setError(err instanceof Error ? err.message : "Failed to link barcode");
     } finally {
       setLinking(false);
+      linkingRef.current = false;
     }
   };
 
   const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingRef.current) return;
     if (!newName.trim() || !newPrice.trim()) {
       setError("Please enter a product name and price");
       return;
@@ -582,6 +588,7 @@ export function LinkBarcodeDialog<T extends ScannedProduct = ScannedProduct>({
       return;
     }
 
+    creatingRef.current = true;
     setCreating(true);
     setError(null);
     try {
@@ -609,6 +616,7 @@ export function LinkBarcodeDialog<T extends ScannedProduct = ScannedProduct>({
       setError(err instanceof Error ? err.message : "Failed to create product");
     } finally {
       setCreating(false);
+      creatingRef.current = false;
     }
   };
 

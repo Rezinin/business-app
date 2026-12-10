@@ -9,12 +9,12 @@ import {
 } from "@/lib/receipt-utils";
 import type { ReceiptDataPayload } from "@/lib/receipt-utils";
 
-async function storeReceipt(
+async function storeReceiptWithStatus(
   supabase: Awaited<ReturnType<typeof createClient>>,
   saleId: string,
   receiptNumber: string,
   receiptData: ReceiptDataPayload
-) {
+): Promise<{ data: any; duplicateConflict?: boolean }> {
   try {
     const { data, error } = await supabase
       .from("receipts")
@@ -27,26 +27,39 @@ async function storeReceipt(
       .single();
 
     if (error) {
+      if (error.code === "23505") {
+        return { data: null, duplicateConflict: true };
+      }
       const message = error.message || "";
       if (message.includes("public.receipts") || message.includes("receipts")) {
         console.warn("Receipt table is unavailable; returning generated receipt data only.");
-        return null;
+        return { data: null };
       }
 
       console.error("Receipt insert error:", error);
-      return null;
+      return { data: null };
     }
 
-    return data;
+    return { data };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "";
     if (message.includes("public.receipts") || message.includes("receipts")) {
       console.warn("Receipt table is unavailable; returning generated receipt data only.");
-      return null;
+      return { data: null };
     }
 
     throw error;
   }
+}
+
+async function storeReceipt(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  saleId: string,
+  receiptNumber: string,
+  receiptData: ReceiptDataPayload
+) {
+  const { data } = await storeReceiptWithStatus(supabase, saleId, receiptNumber, receiptData);
+  return data;
 }
 
 async function getAllowNegativeInventorySetting(supabase: Awaited<ReturnType<typeof createClient>>) {
@@ -749,11 +762,44 @@ export async function recordMultipleSale(data: {
   amountPaid: number;
   paymentMethod?: string;
   businessLogo?: string;
+  clientRequestId?: string;
 }) {
   const supabase = await createClient();
 
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) throw new Error("Not authenticated");
+
+  const sanitizedClientRequestId = data.clientRequestId
+    ? data.clientRequestId.replace(/[^a-zA-Z0-9_-]/g, "")
+    : "";
+  const idempotentReceiptNumber = sanitizedClientRequestId
+    ? `REC-${sanitizedClientRequestId}`
+    : undefined;
+
+  // Idempotency guard: if this checkout/offline-sync request was already recorded,
+  // return the existing sale and receipt without inserting duplicates or double-decrementing inventory.
+  if (idempotentReceiptNumber) {
+    const { data: existingReceipt } = await supabase
+      .from("receipts")
+      .select("*")
+      .eq("receipt_number", idempotentReceiptNumber)
+      .maybeSingle();
+
+    if (existingReceipt) {
+      const { data: existingSale } = existingReceipt.sale_id
+        ? await supabase
+            .from("sales")
+            .select("*")
+            .eq("id", existingReceipt.sale_id)
+            .maybeSingle()
+        : { data: null };
+
+      return {
+        sale: existingSale || { id: existingReceipt.sale_id },
+        receipt: existingReceipt,
+      };
+    }
+  }
 
   // Fetch salesperson name
   const { data: profile } = await supabase
@@ -904,12 +950,44 @@ export async function recordMultipleSale(data: {
     data.businessLogo
   );
 
-  const receipt = await storeReceipt(
+  if (idempotentReceiptNumber) {
+    receiptData.receipt_number = idempotentReceiptNumber;
+    receiptData.client_request_id = data.clientRequestId;
+  }
+
+  const { data: receipt, duplicateConflict } = await storeReceiptWithStatus(
     supabase,
     firstSale.id,
     receiptData.receipt_number,
     receiptData
   );
+
+  if (duplicateConflict && idempotentReceiptNumber) {
+    // Concurrent duplicate submission hit unique receipt constraint; roll back our newly inserted sales before touching inventory.
+    const insertedSaleIds = salesToReturn.map((s) => s.id);
+    if (insertedSaleIds.length > 0) {
+      await supabase.from("sales").delete().in("id", insertedSaleIds);
+    }
+
+    const { data: winningReceipt } = await supabase
+      .from("receipts")
+      .select("*")
+      .eq("receipt_number", idempotentReceiptNumber)
+      .maybeSingle();
+
+    const { data: winningSale } = winningReceipt?.sale_id
+      ? await supabase
+          .from("sales")
+          .select("*")
+          .eq("id", winningReceipt.sale_id)
+          .maybeSingle()
+      : { data: null };
+
+    return {
+      sale: winningSale || salesToReturn[0],
+      receipt: winningReceipt || { receipt_data: receiptData },
+    };
+  }
 
   // 4. Decrement inventory for all items
   for (const item of data.items) {

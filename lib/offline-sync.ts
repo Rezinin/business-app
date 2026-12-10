@@ -13,6 +13,7 @@ export interface OfflineSaleItem {
 
 export interface OfflineSale {
   id: string;
+  clientRequestId?: string;
   timestamp: string;
   items: OfflineSaleItem[];
   customerId?: string;
@@ -26,10 +27,19 @@ export interface OfflineSale {
   receiptData: ReceiptDataPayload;
   synced: boolean;
   syncError?: string;
+  lastAttemptAt?: number;
+  retryCount?: number;
 }
 
 const STORAGE_KEY = "rezinin_pos_offline_sales_queue";
 const QUEUE_EVENT = "rezinin_offline_queue_updated";
+const RETRY_COOLDOWN_MS = 15000;
+
+let activeSyncPromise: Promise<{
+  successCount: number;
+  failedCount: number;
+  errors: string[];
+}> | null = null;
 
 /**
  * Check if the browser currently reports online status
@@ -82,9 +92,11 @@ export function saveOfflineSale(params: {
   amountPaid: number;
   paymentMethod?: string;
   cashierName?: string;
+  clientRequestId?: string;
 }): { sale: OfflineSale; receipt: ReceiptDataPayload } {
   const queue = getOfflineSales();
   const id = `offline_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+  const clientRequestId = params.clientRequestId || id;
   const now = new Date().toISOString();
 
   const totalPrice = params.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
@@ -106,9 +118,11 @@ export function saveOfflineSale(params: {
 
   // Mark receipt as offline generated so customer/staff knows it was captured locally
   receiptData.receipt_number = `OFFLINE-${receiptData.receipt_number}`;
+  receiptData.client_request_id = clientRequestId;
 
   const newSale: OfflineSale = {
     id,
+    clientRequestId,
     timestamp: now,
     items: params.items,
     customerId: params.customerId,
@@ -145,11 +159,25 @@ export function markOfflineSaleFailed(id: string, errorMessage: string) {
   const queue = getOfflineSales();
   const updated = queue.map((sale) => {
     if (sale.id === id) {
-      return { ...sale, syncError: errorMessage };
+      return {
+        ...sale,
+        syncError: errorMessage,
+        lastAttemptAt: Date.now(),
+        retryCount: (sale.retryCount || 0) + 1,
+      };
     }
     return sale;
   });
   setOfflineSales(updated);
+}
+
+function isPermanentSyncError(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("not enough stock") ||
+    lower.includes("not authenticated") ||
+    lower.includes("permission denied")
+  );
 }
 
 /**
@@ -165,12 +193,14 @@ export async function syncSingleOfflineSale(sale: OfflineSale): Promise<{ succes
       status: sale.status,
       amountPaid: sale.amountPaid,
       paymentMethod: sale.paymentMethod,
+      clientRequestId: sale.clientRequestId || sale.id,
     });
 
     if (result && result.sale) {
       removeOfflineSale(sale.id);
       return { success: true };
     }
+    markOfflineSaleFailed(sale.id, "Server returned no sale confirmation");
     return { success: false, error: "Server returned no sale confirmation" };
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : "Network error syncing sale";
@@ -180,33 +210,57 @@ export async function syncSingleOfflineSale(sale: OfflineSale): Promise<{ succes
 }
 
 /**
- * Synchronize all queued offline sales sequentially
+ * Synchronize all queued offline sales sequentially with a singleton lock
+ * so concurrent timers, events, or UI buttons can never double-sync the same sale.
  */
-export async function syncAllOfflineSales(): Promise<{
+export async function syncAllOfflineSales(options?: { force?: boolean }): Promise<{
   successCount: number;
   failedCount: number;
   errors: string[];
 }> {
-  const sales = getOfflineSales();
-  if (sales.length === 0) {
-    return { successCount: 0, failedCount: 0, errors: [] };
+  if (activeSyncPromise) {
+    return activeSyncPromise;
   }
 
-  let successCount = 0;
-  let failedCount = 0;
-  const errors: string[] = [];
-
-  for (const sale of sales) {
-    const res = await syncSingleOfflineSale(sale);
-    if (res.success) {
-      successCount++;
-    } else {
-      failedCount++;
-      if (res.error) errors.push(res.error);
+  const runSync = async () => {
+    const sales = getOfflineSales();
+    if (sales.length === 0) {
+      return { successCount: 0, failedCount: 0, errors: [] };
     }
-  }
 
-  return { successCount, failedCount, errors };
+    const force = Boolean(options?.force);
+    const now = Date.now();
+    let successCount = 0;
+    let failedCount = 0;
+    const errors: string[] = [];
+
+    for (const sale of sales) {
+      if (!force) {
+        if (sale.syncError && isPermanentSyncError(sale.syncError)) {
+          continue;
+        }
+        if (sale.lastAttemptAt && now - sale.lastAttemptAt < RETRY_COOLDOWN_MS) {
+          continue;
+        }
+      }
+
+      const res = await syncSingleOfflineSale(sale);
+      if (res.success) {
+        successCount++;
+      } else {
+        failedCount++;
+        if (res.error) errors.push(res.error);
+      }
+    }
+
+    return { successCount, failedCount, errors };
+  };
+
+  activeSyncPromise = runSync().finally(() => {
+    activeSyncPromise = null;
+  });
+
+  return activeSyncPromise;
 }
 
 /**

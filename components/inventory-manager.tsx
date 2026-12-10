@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createProduct, updateProduct, restockProduct, deleteProduct, updateInventoryPolicy } from "@/app/actions"
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { MoreHorizontal, Trash, Edit, Search, Info, RotateCcw, Plus } from "lucide-react";
+import { MoreHorizontal, Trash, Edit, Search, Info, RotateCcw, Plus, Loader2 } from "lucide-react";
 import { useCart } from "@/lib/cart-context"
 import { BarcodeScanCaptureButton } from "./barcode-scanner";
 
@@ -44,6 +44,9 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [lowStockThreshold, setLowStockThreshold] = useState(10);
   const [showOnlyLowStock, setShowOnlyLowStock] = useState(false);
+  const [submittingAction, setSubmittingAction] = useState<"create" | "restock" | "update" | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const submittingRef = useRef(false);
 
   const filteredRestockInventory = inventory.filter((item) =>
     item.name.toLowerCase().includes(restockSearchTerm.toLowerCase()) ||
@@ -231,20 +234,28 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                 </CardHeader>
                 <CardContent>
                   <form
-                    action={async (formData) => {
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (submittingRef.current) return;
+                      submittingRef.current = true;
+                      setSubmittingAction("create");
                       setError(null);
                       try {
+                        const formData = new FormData(e.currentTarget);
                         const result = await createProduct(formData);
-                         if (result && !result.success) {
-                           setError(result.error || "Failed to create product");
-                         } else {
-                           setNewSku("");
-                           setNewBarcode("");
-                           setIsAdding(false);
-                           router.refresh();
-                         }
+                        if (result && !result.success) {
+                          setError(result.error || "Failed to create product");
+                        } else {
+                          setNewSku("");
+                          setNewBarcode("");
+                          setIsAdding(false);
+                          router.refresh();
+                        }
                       } catch (err: any) {
                         setError(err.message || "Failed to create product");
+                      } finally {
+                        setSubmittingAction(null);
+                        submittingRef.current = false;
                       }
                     }}
                     className="grid gap-4"
@@ -295,7 +306,16 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                       <Label htmlFor="description">Description</Label>
                       <Input id="description" name="description" />
                     </div>
-                    <Button type="submit">Save Product</Button>
+                    <Button type="submit" disabled={submittingAction !== null}>
+                      {submittingAction === "create" ? (
+                        <>
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          Saving Product...
+                        </>
+                      ) : (
+                        "Save Product"
+                      )}
+                    </Button>
                   </form>
                 </CardContent>
               </Card>
@@ -308,18 +328,40 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                             </CardHeader>
                             <CardContent>
                               <form
-                                action={async (formData) => {
-                                  await restockProduct(formData);
-                                  router.refresh();
-                                  setRestockSearchTerm("");
-                                  setSelectedProduct(null);
-                                  setSelectedProductId("");
-                                  setDropdownOpen(false);
-                                  setIsAdding(false);
-                                  setAddMode("new");
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  if (!selectedProductId) {
+                                    setError("Please select a product to restock.");
+                                    return;
+                                  }
+                                  if (submittingRef.current) return;
+                                  submittingRef.current = true;
+                                  setSubmittingAction("restock");
+                                  setError(null);
+                                  try {
+                                    const formData = new FormData(e.currentTarget);
+                                    await restockProduct(formData);
+                                    router.refresh();
+                                    setRestockSearchTerm("");
+                                    setSelectedProduct(null);
+                                    setSelectedProductId("");
+                                    setDropdownOpen(false);
+                                    setIsAdding(false);
+                                    setAddMode("new");
+                                  } catch (err: any) {
+                                    setError(err.message || "Failed to add stock");
+                                  } finally {
+                                    setSubmittingAction(null);
+                                    submittingRef.current = false;
+                                  }
                                 }}
                     className="grid gap-4"
                   >
+                    {error && (
+                      <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 p-3 rounded-lg text-sm font-medium">
+                        {error}
+                      </div>
+                    )}
                     <div className="space-y-2 relative">
                       <div className="flex items-center justify-between">
                         <Label htmlFor="product-search-input">Search & Select Product</Label>
@@ -431,8 +473,17 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                       <Input id="description" name="description" value={selectedProduct?.description || ""} disabled className="bg-muted" />
                     </div>
                     <div className="flex gap-2">
-                      <Button type="submit">Add Stock</Button>
-                      <Button type="button" variant="outline" onClick={() => {
+                      <Button type="submit" disabled={submittingAction !== null}>
+                        {submittingAction === "restock" ? (
+                          <>
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            Adding Stock...
+                          </>
+                        ) : (
+                          "Add Stock"
+                        )}
+                      </Button>
+                      <Button type="button" variant="outline" disabled={submittingAction !== null} onClick={() => {
                         setRestockSearchTerm("");
                         setSelectedProduct(null);
                         setSelectedProductId("");
@@ -455,9 +506,14 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
             <CardContent className="p-4">
               {isEditing === item.id ? (
                 <form
-                  action={async (formData) => {
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (submittingRef.current) return;
+                    submittingRef.current = true;
+                    setSubmittingAction("update");
                     setError(null);
                     try {
+                      const formData = new FormData(e.currentTarget);
                       const result = await updateProduct(formData);
                       if (result && !result.success) {
                         setError(result.error || "Failed to update product");
@@ -469,6 +525,9 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                       }
                     } catch (err: any) {
                       setError(err.message || "Failed to update product");
+                    } finally {
+                      setSubmittingAction(null);
+                      submittingRef.current = false;
                     }
                   }}
                   className="grid gap-4"
@@ -519,8 +578,17 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                     <Input name="description" defaultValue={item.description} />
                   </div>
                   <div className="flex gap-2">
-                    <Button type="submit">Save Changes</Button>
-                    <Button type="button" variant="outline" onClick={() => { setIsEditing(null); setEditSku(""); setEditBarcode(""); setError(null); }}>
+                    <Button type="submit" disabled={submittingAction !== null}>
+                      {submittingAction === "update" ? (
+                        <>
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          Saving Changes...
+                        </>
+                      ) : (
+                        "Save Changes"
+                      )}
+                    </Button>
+                    <Button type="button" variant="outline" disabled={submittingAction !== null} onClick={() => { setIsEditing(null); setEditSku(""); setEditBarcode(""); setError(null); }}>
                       Cancel
                     </Button>
                   </div>
@@ -575,15 +643,22 @@ export function InventoryManager({ inventory, stats, canAdd = true, canDelete = 
                           </DropdownMenuItem>
                           <DropdownMenuItem
                             className="text-red-600"
+                            disabled={deletingId === item.id}
                             onClick={async () => {
+                              if (deletingId === item.id) return;
                               if (confirm("Are you sure?")) {
-                                await deleteProduct(item.id);
-                                router.refresh();
+                                setDeletingId(item.id);
+                                try {
+                                  await deleteProduct(item.id);
+                                  router.refresh();
+                                } finally {
+                                  setDeletingId(null);
+                                }
                               }
                             }}
                           >
                             <Trash className="mr-2 h-4 w-4" />
-                            Delete
+                            {deletingId === item.id ? "Deleting..." : "Delete"}
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>

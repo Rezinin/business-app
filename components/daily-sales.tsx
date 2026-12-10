@@ -476,7 +476,7 @@ export function DailySales({ userId, canManageSales = false }: DailySalesProps) 
               onClick={async () => {
                 setIsSyncingOffline(true);
                 try {
-                  await syncAllOfflineSales();
+                  await syncAllOfflineSales({ force: true });
                   setOfflineQueue(getOfflineSales());
                 } finally {
                   setIsSyncingOffline(false);

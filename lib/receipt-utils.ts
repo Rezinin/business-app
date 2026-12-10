@@ -29,6 +29,7 @@ export interface ReceiptDataPayload {
   previous_balance?: number;
   remaining_balance?: number;
   receipt_type?: "sale" | "debt_payment";
+  client_request_id?: string;
 }
 
 /**
