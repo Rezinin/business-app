@@ -341,8 +341,11 @@ export function DailySales({ userId, canManageSales = false }: DailySalesProps) 
 
   const unifiedRows: UnifiedRow[] = [];
 
-  // Add Sales created today
+  // Add Sales created today (deduplicated by ID)
+  const seenSaleIds = new Set<string>();
   sales.forEach((sale) => {
+    if (seenSaleIds.has(sale.id)) return;
+    seenSaleIds.add(sale.id);
     // Sum payments recorded today for this specific sale
     const todayPaymentsForSale = payments.filter((p) => p.sales?.id === sale.id);
     const paidToday = todayPaymentsForSale.reduce((sum, p) => sum + p.amount, 0);
@@ -384,28 +387,28 @@ export function DailySales({ userId, canManageSales = false }: DailySalesProps) 
     }
   });
 
-  // Add pending offline sales created today so they NEVER disappear from the ledger!
+  // Add pending offline sales created on selectedDate so they NEVER disappear from the ledger!
   const todayDateStr = new Date().toISOString().split('T')[0];
-  if (selectedDate === todayDateStr) {
-    offlineQueue.forEach((off) => {
-      off.items.forEach((item, itemIdx) => {
-        const itemTotal = item.price * item.quantity;
-        unifiedRows.push({
-          id: `${off.id}_${itemIdx}`,
-          key: `offline_${off.id}_${itemIdx}`,
-          time: off.timestamp,
-          type: 'sale',
-          productName: `⚡ [Offline Pending] ${item.productName}`,
-          quantity: item.quantity,
-          totalPrice: itemTotal,
-          amountPaidToday: off.status === 'paid' ? itemTotal : 0,
-          amountPaidTotal: off.status === 'paid' ? itemTotal : 0,
-          salespersonId: currentUserId || 'local',
-          customerName: off.customerName || 'Walk-in',
-        });
+  offlineQueue.forEach((off) => {
+    const offDateStr = off.timestamp ? off.timestamp.split('T')[0] : todayDateStr;
+    if (offDateStr !== selectedDate) return;
+    off.items.forEach((item, itemIdx) => {
+      const itemTotal = item.price * item.quantity;
+      unifiedRows.push({
+        id: `${off.id}_${itemIdx}`,
+        key: `offline_${off.id}_${itemIdx}`,
+        time: off.timestamp,
+        type: 'sale',
+        productName: `⚡ [Offline Pending] ${item.productName}`,
+        quantity: item.quantity,
+        totalPrice: itemTotal,
+        amountPaidToday: off.status === 'paid' ? itemTotal : 0,
+        amountPaidTotal: off.status === 'paid' ? itemTotal : 0,
+        salespersonId: currentUserId || 'local',
+        customerName: off.customerName || 'Walk-in',
       });
     });
-  }
+  });
 
   // Sort unifiedRows chronologically (newest first)
   unifiedRows.sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());

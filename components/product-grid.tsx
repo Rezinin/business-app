@@ -111,7 +111,8 @@ export function ProductGrid({
               prev.map((item) => (item.id === payload.new.id ? { ...item, ...payload.new } : item))
             );
           } else if (payload.eventType === "INSERT") {
-            setItems((prev) => [payload.new as InventoryItem, ...prev]);
+            const inserted = payload.new as InventoryItem;
+            setItems((prev) => (prev.some((item) => item.id === inserted.id) ? prev : [inserted, ...prev]));
           } else if (payload.eventType === "DELETE") {
             setItems((prev) => prev.filter((item) => item.id !== payload.old.id));
           }
@@ -180,6 +181,7 @@ export function ProductGrid({
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter" && filteredInventory.length === 1) {
       e.preventDefault();
+      e.stopPropagation();
       handleQuickAdd(filteredInventory[0]);
       setSearchTerm("");
     }

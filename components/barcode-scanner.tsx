@@ -133,6 +133,10 @@ export function useHardwareBarcodeScanner<T extends ScannedProduct = ScannedProd
 
       // Handle Enter (hardware scanner finishing signal)
       if (e.key === "Enter") {
+        if (e.defaultPrevented) {
+          bufferRef.current = "";
+          return;
+        }
         const barcode = bufferRef.current.trim();
         bufferRef.current = "";
 

@@ -134,12 +134,30 @@ export async function createProduct(formData: FormData) {
     return { success: false, error: "Permission denied: Only managers or authorized salespersons can create products." };
   }
   
-  const name = formData.get("name") as string;
+  const name = ((formData.get("name") as string) || "").trim();
   const sku = (formData.get("sku") as string || "").trim();
   const barcode = (formData.get("barcode") as string || "").trim();
   const price = parseFloat(formData.get("price") as string);
   const quantity = parseInt(formData.get("quantity") as string);
   const description = (formData.get("description") as string || "").trim();
+
+  if (!name) {
+    return { success: false, error: "Product name is required." };
+  }
+
+  // Prevent duplicate product entries with the same name
+  const { data: existingByName } = await supabase
+    .from("inventory")
+    .select("id, name")
+    .ilike("name", name)
+    .limit(1);
+
+  if (existingByName && existingByName.length > 0) {
+    return {
+      success: false,
+      error: `"${existingByName[0].name}" already exists in inventory. Use "Add Stock" instead of creating a duplicate item.`,
+    };
+  }
 
   const safePrice = Number.isFinite(price) && price >= 0 ? price : 0;
   const safeQuantity = Number.isFinite(quantity) ? quantity : 0;
